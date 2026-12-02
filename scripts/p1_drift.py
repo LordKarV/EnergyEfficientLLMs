@@ -15,13 +15,14 @@ attempt_id added, where eps = [{"input_ids": e["input_ids"], "model_mask": e["mo
 heldout_episodes(attempts)]. Do not pass the episodes whole: their turn_spans is a numpy [m, 2] array, and
 kl.score_stats tests it with `if turn_spans:`, which raises on any real episode.
 
-Not done here, still open: the other half of docs/04's drift item, each arm's BF16 resolve rate minus base's.
-It needs the P2 eval runs, and P2's pick_headline and b_metrics do not report it yet (they give each arm's
-resolve_rate_bf16 and the arm minus random; their only "_vs_base" pair is the estimator check's log energy
-ratio). It belongs in pick_headline's output, in a follow-up to the P2 analysis PR.
+Not done here: the other half of docs/04's drift item, each arm's BF16 resolve rate minus base's. The P1
+headline pick (scripts/p1_pick_headline.py, PR #17) reports it as bf16_rr_diff_vs_base for each headline-candidate
+arm it keeps (fewest_turns, fewest_joules, stable, qtrace), from P1's own base BF16 rows on inrepo_test when base
+ran at BF16 in P1, so it needs no P2 runs. The controls (random and the others) are not covered yet.
 
 Held-out text, an owner decision (docs/04 does not name the set): the heldout100 BF16 P0b episodes, the first
-attempt per task by attempt_id, resolved or not. Held-out repos never enter a pool, so no arm trained on them;
+attempt per task by attempt_id, resolved or not, excluding end_reason "error" attempts (infrastructure faults,
+which docs/04 reruns as fresh attempts). Held-out repos never enter a pool, so no arm trained on them;
 one attempt per task keeps the cost at 100 episodes x 2 forward passes per arm. Both models in float32 take
 about 32 GB for the 4B; this has only been run on the tiny test model, not at 64K tokens on the box.
 """
@@ -44,12 +45,15 @@ HELDOUT_LIST, HELDOUT_PROFILE, PER_TASK = "heldout100", "BF16", 1
 GGUF_REPORT_KL = 1e-3
 HELDOUT_NOTE = (
     "docs/04 does not name the held-out text set; default (owner to confirm): the first heldout100 "
-    "BF16 P0b attempt per task by attempt_id, resolved or not"
+    "BF16 P0b attempt per task by attempt_id, resolved or not, excluding infrastructure-error attempts"
 )
 
 
 def heldout_episodes(attempts_path):
     """The held-out set: per task, the first HELDOUT_LIST HELDOUT_PROFILE attempt by attempt_id, loaded.
+
+    end_reason "error" attempts are skipped: docs/04 reruns an infrastructure fault as a fresh attempt, and the
+    aborted one may have a truncated episode or none.
 
     episode_path is resolved against the attempts file's folder, as qtrace.p1_select (PR #14, read_attempts) reads it. Returns
     dicts with task_id, attempt_id and load_episode's arrays, ordered by task_id.
@@ -57,7 +61,7 @@ def heldout_episodes(attempts_path):
     base = os.path.dirname(os.path.abspath(attempts_path))
     by_task = {}
     for r in sorted(read_jsonl(attempts_path), key=lambda r: r["attempt_id"]):
-        if r["list"] == HELDOUT_LIST and r["profile"] == HELDOUT_PROFILE:
+        if r["list"] == HELDOUT_LIST and r["profile"] == HELDOUT_PROFILE and r["end_reason"] != "error":
             by_task.setdefault(r["task_id"], []).append(r)
     if not by_task:
         raise ValueError(

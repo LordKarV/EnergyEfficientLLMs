@@ -52,6 +52,7 @@ def write_attempts(tmp_path):
                 "profile": profile,
                 "episode_path": f"ep/{attempt}.npz",
                 "resolved": i % 2 == 0,
+                "end_reason": "submitted",
             }
         )
     path = att_dir / "p0b.jsonl"
@@ -92,6 +93,17 @@ def test_heldout_set_is_the_first_bf16_heldout100_attempt_per_task(tmp_path):
     assert (
         eps[0]["input_ids"].dtype == np.int64 and eps[0]["model_mask"].dtype == np.bool_
     )
+
+
+def test_heldout_set_skips_infrastructure_error_attempts(tmp_path):
+    # docs/04 reruns an infrastructure fault as a fresh attempt; the aborted one sorts first and has no episode.
+    path = write_attempts(tmp_path)
+    error = {"run_id": "p0b", "attempt_id": "p0b-h1-0", "task_id": "h1", "list": "heldout100", "profile": "BF16",
+             "episode_path": "ep/p0b-h1-0.npz", "resolved": False, "end_reason": "error"}
+    with path.open("a") as f:
+        f.write(json.dumps(error) + "\n")
+    eps = load_script().heldout_episodes(path)
+    assert [(e["task_id"], e["attempt_id"]) for e in eps] == [("h1", "p0b-h1-a"), ("h2", "p0b-h2-a")]
 
 
 def test_drift_json_is_token_weighted_hf_f32_kl_of_arm_against_base(tmp_path):
