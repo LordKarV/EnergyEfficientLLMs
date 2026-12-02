@@ -58,7 +58,21 @@ def test_touched_test_files_tripwire():
     assert touched_test_files(b"diff --git a/pkg/core.py b/pkg/core.py\n") == []
 
 
-docker = pytest.mark.skipif(os.environ.get("R2E_DOCKER_TESTS") != "1", reason="set R2E_DOCKER_TESTS=1")
+def test_tripwire_catches_every_pytest_config_file_and_renames():
+    # Every file name pytest 9 reads its configuration from, e.g. [tool.pytest.ini_options] addopts.
+    for name in ["pyproject.toml", ".pytest.ini", "pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini", "setup.cfg"]:
+        assert touched_test_files(f"diff --git a/{name} b/{name}\n".encode()) == [name], name
+    # git diff detects renames by default: the new path is the one pytest collects.
+    assert touched_test_files(b"diff --git a/helper_util.py b/conftest.py\nrename from helper_util.py\n") == [
+        "conftest.py"]
+    # git leaves paths with spaces unquoted and quotes paths with non-ASCII bytes.
+    assert touched_test_files(b"diff --git a/x y/conftest.py b/x y/conftest.py\n") == ["x y/conftest.py"]
+    assert touched_test_files(b'diff --git "a/d\\303\\251/conftest.py" "b/d\\303\\251/conftest.py"\n') == [
+        "d\\303\\251/conftest.py"]
+    assert touched_test_files(b'diff --git "a/t\\303\\251.py" "b/t\\303\\251.py"\n') == []
+
+
+docker =pytest.mark.skipif(os.environ.get("R2E_DOCKER_TESTS") != "1", reason="set R2E_DOCKER_TESTS=1")
 
 # Two small tasks from R2E-Gym-Subset@2e8108f, from different repos (first orange3 and tornado rows).
 IMAGES = ["namanjain12/orange3_final:2d9617bd0cb1f0ba61771258410ab8fae8e7e24d",

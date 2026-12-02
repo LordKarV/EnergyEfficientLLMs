@@ -27,7 +27,12 @@ from qtrace.agent.docker_exec import DockerContainer
 
 TEST_TIMEOUT = 300
 EXCLUDE = "-- . ':(exclude).venv' ':(exclude)r2e_tests' ':(exclude)run_tests.sh'"
-TEST_PATH = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$|pytest\.ini$|tox\.ini$|setup\.cfg$)")
+# Test files plus every file pytest reads its configuration from (pytest 9: pytest.toml, .pytest.toml,
+# pytest.ini, .pytest.ini, pyproject.toml, tox.ini, setup.cfg); addopts there can load the agent's plugin.
+TEST_PATH = re.compile(r"(^|/)(tests?/|test_[^/]*\.py$|[^/]*_test\.py$|conftest\.py$|\.?pytest\.(ini|toml)$"
+                       r"|pyproject\.toml$|tox\.ini$|setup\.cfg$)")
+# Both sides of a diff header. git quotes a path with non-ASCII bytes but not one with spaces.
+DIFF_HEADER = re.compile(r'^diff --git ("a/(?:[^"\\]|\\.)*"|a/.*?) ("b/(?:[^"\\]|\\.)*"|b/.*)$', re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -87,8 +92,13 @@ def grading(parsed, expected, baseline, **diagnostics):
 
 
 def touched_test_files(diff):
-    """Paths in a git diff that look like tests or pytest configuration."""
-    paths = re.findall(r"^diff --git a/(\S+) b/", diff.decode("utf-8", errors="replace"), flags=re.M)
+    """Paths in a git diff that look like tests or pytest configuration.
+
+    Both the old and the new path count: git diff reports renames by default, and helper.py -> conftest.py
+    adds a conftest.py. A quoted path keeps git's escapes, which never hide an ASCII test-file name.
+    """
+    headers = DIFF_HEADER.findall(diff.decode("utf-8", errors="replace"))
+    paths = {side.strip('"')[2:] for header in headers for side in header}
     return sorted(p for p in paths if TEST_PATH.search(p))
 
 
