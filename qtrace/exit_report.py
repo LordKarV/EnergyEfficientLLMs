@@ -25,6 +25,9 @@ P0_STEPS = {
     "P0c": ("llama.cpp", {"BF16": (800, 800), "Q4_K_M": (800, 800), "Q3_K_M": (800, 800)}),
     "P0d": ("llama.cpp", {"BF16": (400, 800), "Q3_K_M": (400, 800)}),
 }
+# 04 scores the pool only ("KL scoring of the pool"): pool200 x 16. p0d_score_pool refuses held-out lists, so
+# P0b's 1,600 heldout100 attempts are never KL-scored.
+P0B_POOL_ATTEMPTS = 200 * 16
 # Profiles without their own measured rate borrow one: conservative for Q3_K_M (no faster than Q4_K_M).
 RATE_FALLBACK = {"Q8_0": "BF16", "Q3_K_M": "Q4_K_M", "Q4_K_M_gate8": "Q4_K_M"}
 SUB_RUN = {"attempts": 150, "settle_s": 45}  # energy sub-run: 5 profiles x 15 tasks x 2, concurrency 1
@@ -339,9 +342,10 @@ def kl_hours(stats, extras):
     """Hours of teacher-forced KL scoring: scored runs x seconds per run on the stated machine (KL_SCORING, or
     extras["kl_scoring"]), scaled linearly by the runs' mean length over the measured run's 16.5K tokens.
 
-    - P0b: every unflagged successful P0b run (4,800 x the vLLM pilot's unflagged-success share), BF16 vs
-      Q3_K_M. Flagged successes are never selection candidates, so they are not scored (owner's agent on PR #7,
-      answer 4); flagged_not_scored counts them.
+    - P0b: every unflagged successful P0b pool run (3,200 pool200 attempts x the vLLM pilot's unflagged-success
+      share; heldout100 never enters a pool and is not scored), BF16 vs Q3_K_M. Flagged successes are never
+      selection candidates, so they are not scored (owner's agent on PR #7, answer 4); flagged_not_scored
+      counts them.
     - P0b Q4_K_M probe: the same runs, BF16 vs Q4_K_M, for P0d's Q3_K_M vs Q4_K_M probe agreement (04, P0d
       score choice). 04's P0 step 3 names only BF16 and Q3_K_M, so this is listed as its own job; it errs high
       if only tasks with 3 or more successes are scored, or if the BF16 logits are reused.
@@ -354,7 +358,7 @@ def kl_hours(stats, extras):
     jobs = {}
     vllm = stats.get("vllm")
     if vllm and vllm["unflagged_success_share"] and vllm["unflagged_success_episode_tokens"]:
-        n = P0_STEPS["P0b"][1]["BF16"][0]
+        n = P0B_POOL_ATTEMPTS
         runs, tokens = n * vllm["unflagged_success_share"], vllm["unflagged_success_episode_tokens"]
         h = runs * tokens * per_token_h
         for job, probe in (("P0b", "Q3_K_M"), ("P0b Q4_K_M probe", "Q4_K_M")):

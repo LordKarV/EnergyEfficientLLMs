@@ -339,9 +339,9 @@ def test_kl_scoring_hours_on_the_stated_machine():
     rows += [rec("llama.cpp", "submitted", 0, 600)]
     k = projections(attempt_stats(rows), {})["kl_scoring"]
     assert k["seconds_per_run"] == 43.0 and k["tokens_per_run"] == 16500 and "M5 Pro" in k["machine"]
-    p0b = k["jobs"]["P0b"]
-    assert p0b["runs"] == 2400 and p0b["tokens_per_run"] == 4000
-    assert abs(p0b["point_hours"] - 2400 * 43 * 4000 / 16500 / 3600) < 1e-9
+    p0b = k["jobs"]["P0b"]  # pool200 x 16 only: p0d_score_pool refuses held-out lists, so heldout100 is unscored
+    assert p0b["runs"] == 1600 and p0b["tokens_per_run"] == 4000
+    assert abs(p0b["point_hours"] - 1600 * 43 * 4000 / 16500 / 3600) < 1e-9
     # P0d's probe agreement needs the pool scored with the Q4_K_M probe too (review of eadb97e).
     q4 = k["jobs"]["P0b Q4_K_M probe"]
     assert q4["what"] == "unflagged successful runs, BF16 vs Q4_K_M" and q4["point_hours"] == p0b["point_hours"]
@@ -351,7 +351,7 @@ def test_kl_scoring_hours_on_the_stated_machine():
     ec2 = projections(attempt_stats(rows), {"kl_scoring": {"machine": "g6e.16xlarge", "seconds_per_run": 20.0,
                                                            "tokens_per_run": 16500}})
     assert ec2["kl_scoring"]["machine"] == "g6e.16xlarge"
-    assert abs(ec2["kl_scoring"]["jobs"]["P0b"]["point_hours"] - 2400 * 20 * 4000 / 16500 / 3600) < 1e-9
+    assert abs(ec2["kl_scoring"]["jobs"]["P0b"]["point_hours"] - 1600 * 20 * 4000 / 16500 / 3600) < 1e-9
     md = render_markdown(attempt_stats(rows), [], {}, ec2)
     assert "## KL scoring" in md and "g6e.16xlarge" in md and "| P0b Q4_K_M probe | unflagged successful runs" in md
 
@@ -366,10 +366,10 @@ def test_kl_scoring_counts_unflagged_successes_and_reports_the_flagged():
     k = projections(stats, {})["kl_scoring"]
     for job in ("P0b", "P0b Q4_K_M probe"):
         j = k["jobs"][job]
-        assert j["runs"] == 4800 * 2 / 5 and j["flagged_not_scored"] == 4800 / 5 and j["tokens_per_run"] == 4000
-        assert abs(j["point_hours"] - 4800 * 2 / 5 * 43 * 4000 / 16500 / 3600) < 1e-9
+        assert j["runs"] == 3200 * 2 / 5 and j["flagged_not_scored"] == 3200 / 5 and j["tokens_per_run"] == 4000
+        assert abs(j["point_hours"] - 3200 * 2 / 5 * 43 * 4000 / 16500 / 3600) < 1e-9
     md = render_markdown(stats, [], {}, projections(stats, {}))
-    assert "P0b: 960 flagged successful runs are not scored (never selection candidates)." in md
+    assert "P0b: 640 flagged successful runs are not scored (never selection candidates)." in md
 
 
 def test_kl_machine_line_names_the_recommendation_pending_the_owner():
