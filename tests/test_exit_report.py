@@ -431,3 +431,14 @@ def test_sampler_keys_are_exactly_the_six_pinned_names():
     rows[2]["sampler"] = {**{k: v for k, v in SAMPLER.items() if k != "repetition_penalty"}, "repeat_penalty": 1.0}
     c = attempt_stats(rows)["vllm"]["sampler_check"]
     assert c["n_mismatch"] == 2 and c["examples"] == [rows[1]["attempt_id"], rows[2]["attempt_id"]]
+
+
+def test_null_container_cpu_seconds_is_counted_not_a_crash():
+    # issue #1's Runtime.cpu_seconds() may return None (an infrastructure-fault row has no container)
+    rows = [rec("llama.cpp", "submitted", 0, 600, cpu_s=30.0),
+            rec("llama.cpp", "error", 0, 600, cpu_s=None)]
+    s = attempt_stats(rows)["llama.cpp"]
+    assert s["container_vcpus_busy"] == 30.0 / 600
+    assert s["n_container_cpu_missing"] == 1
+    rows[0]["container_cpu_seconds"] = None
+    assert attempt_stats(rows)["llama.cpp"]["container_vcpus_busy"] is None

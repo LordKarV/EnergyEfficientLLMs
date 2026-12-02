@@ -176,6 +176,7 @@ def _episode_tokens(rows):
 def _stats(rows):
     n = len(rows)
     span = max(r["energy"]["t_end"] for r in rows) - min(r["energy"]["t_start"] for r in rows)
+    cpu = [r["container_cpu_seconds"] for r in rows if r["container_cpu_seconds"] is not None]
     ends = Counter(r["end_reason"] for r in rows)
     # end_reason error is an infrastructure fault, rerun as a fresh attempt (04), so those rows stay out of the
     # resolve, limit and flagged rates (as #6, #13 and #14 drop them); their count is reported.
@@ -224,7 +225,9 @@ def _stats(rows):
         "n_server_cached_missing": n_server_missing,
         "server_vs_ideal_cached": server_cached / tok["input_cached"] if tok["input_cached"] and has_server else None,
         "tool_seconds_per_attempt": sum(r["tool_seconds"] for r in rows) / n,
-        "container_vcpus_busy": sum(r["container_cpu_seconds"] for r in rows) / span if span else None,
+        # cpu_seconds() may be None (issue #1 runtime interface); sum the known rows and count the rest.
+        "container_vcpus_busy": sum(cpu) / span if span and cpu else None,
+        "n_container_cpu_missing": len(rows) - len(cpu),
         "concurrency": Counter(r["concurrency"] for r in rows).most_common(1)[0][0],
         "pilot_rates": _pilot_rates(rows),
         "sampler_check": _sampler_check(rows),
