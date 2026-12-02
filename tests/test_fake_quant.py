@@ -151,7 +151,8 @@ def test_saved_merged_weights_are_w_plus_scaled_ba_exactly_not_fake_quantized(tm
     from transformers import AutoModelForCausalLM
 
     # save_merged copies the F32 tensors back in from the checkpoint the model was loaded from (sft.F32_RESTORED).
-    # None of them is a LoRA target, in_proj_a or q_norm, so the checks below are unchanged.
+    # None of them is a LoRA target, in_proj_a or q_norm, so the checks below are unchanged. An all-float32 save
+    # of tiny_qwen35() cannot be that checkpoint: base_f32_tensors needs the non-bf16 tensors to be exactly those.
     save_ckpt(tmp_path / "ckpt")
     model = sft.attach(AutoModelForCausalLM.from_pretrained(tmp_path / "ckpt", dtype=torch.float32), TRAIN, 0)
     original = {k: v.clone() for k, v in model.get_base_model().state_dict().items() if "lora_" not in k}
