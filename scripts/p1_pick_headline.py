@@ -8,8 +8,9 @@
 
 --models: {model value in the attempt records: {"arm": ..., "seed": ...}} (seed = training seed; arm "base"
 for the untouched model). Rows must be inrepo_test tasks, one seed model per arm. --p0a-verdict is P0a's
-final gate verdict (gates.json P0a.primary.verdict, after the re-test if one ran); "fail" drops stable and
-qtrace (docs/03 kill rule). Otherwise P0d's score_choice.json, required then (and did.json when it chose a
+final gate verdict (gates.json P0a.final_verdict, the re-test's verdict when one ran, the field
+qtrace/p1_select.py reads; P0a.primary.verdict stays the first look); "fail" drops stable and qtrace (docs/03
+kill rule). Otherwise P0d's score_choice.json, required then (and did.json when it chose a
 score), decides whether they are eligible. --not-separable names eligible arms P0b's arm-overlap rule
 flagged as not separable and P1 did not train (docs/04 P0b); they are dropped. The config's
 guard_margin must be set, though the pick itself does not use it, so P1 cannot start before it is frozen.
