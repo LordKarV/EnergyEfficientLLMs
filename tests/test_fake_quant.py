@@ -147,9 +147,13 @@ def test_tied_head_and_embedding_follow_the_token_embd_type():
 
 
 def test_saved_merged_weights_are_w_plus_scaled_ba_exactly_not_fake_quantized(tmp_path):
+    from test_sft import save_ckpt
     from transformers import AutoModelForCausalLM
 
-    model = sft.attach(tiny_qwen35().float(), TRAIN, 0)
+    # save_merged copies the F32 tensors back in from the checkpoint the model was loaded from (sft.F32_RESTORED).
+    # None of them is a LoRA target, in_proj_a or q_norm, so the checks below are unchanged.
+    save_ckpt(tmp_path / "ckpt")
+    model = sft.attach(AutoModelForCausalLM.from_pretrained(tmp_path / "ckpt", dtype=torch.float32), TRAIN, 0)
     original = {k: v.clone() for k, v in model.get_base_model().state_dict().items() if "lora_" not in k}
     summary = fq.apply(model, tiny_table())
     exs = [as_example(make_episode(i, [7, 9])) for i in range(2)]
@@ -163,7 +167,7 @@ def test_saved_merged_weights_are_w_plus_scaled_ba_exactly_not_fake_quantized(tm
             a, b = mod.lora_A["default"].weight, mod.lora_B["default"].weight
             assert torch.equal(mod.base_layer.weight, original[f"{name}.base_layer.weight"])  # W never changed
             expected[f"{name}.weight"] = (mod.base_layer.weight + (b @ a) * mod.scaling["default"]).detach()
-    sft.save_merged(model, tmp_path / "merged")  # the trainer's save path, with fake quant still applied
+    sft.save_merged(model, tmp_path / "merged", str(tmp_path / "ckpt"))  # the trainer's save, fake quant still on
     reloaded = AutoModelForCausalLM.from_pretrained(tmp_path / "merged")
     saved = {k: v.clone() for k, v in reloaded.state_dict().items()}
     assert len(expected) == 3 * 6 + 7  # every LoRA target in 3 DeltaNet layers and 1 attention layer
@@ -182,8 +186,12 @@ def test_saved_merged_weights_are_w_plus_scaled_ba_exactly_not_fake_quantized(tm
 
 def test_bf16_forward_quantizes_the_f32_merge_that_save_merged_writes(tmp_path):
     from safetensors.torch import load_file
+    from test_sft import save_ckpt
+    from transformers import AutoModelForCausalLM
 
-    model = sft.attach(tiny_qwen35().to(torch.bfloat16), TRAIN, 0)  # bf16 base, as trained on the GPU
+    save_ckpt(tmp_path / "ckpt")
+    model = AutoModelForCausalLM.from_pretrained(tmp_path / "ckpt", dtype=torch.bfloat16)  # as trained on the GPU
+    model = sft.attach(model, TRAIN, 0)
     plant_update(model, 1e-3)  # small: about half of it is lost if W + BA is rounded to bf16 first
     fq.apply(model, tiny_table())
     base = model.get_base_model()
@@ -195,7 +203,7 @@ def test_bf16_forward_quantizes_the_f32_merge_that_save_merged_writes(tmp_path):
         assert torch.equal(up(x), F.linear(x, fq.fake_quant(ours["model.layers.0.mlp.up_proj"]).bfloat16()))
         bf16_eff = (up.base_layer.weight + up.get_delta_weight("default")).bfloat16()
         assert not torch.equal(up(x), F.linear(x, fq.fake_quant(bf16_eff)))
-    sft.save_merged(model, tmp_path / "merged")  # the deployed weights llama-quantize will see
+    sft.save_merged(model, tmp_path / "merged", str(tmp_path / "ckpt"))  # the weights llama-quantize will see
     saved = load_file(tmp_path / "merged" / "model.safetensors")
     assert all(torch.equal(saved[f"{n}.weight"], w) for n, w in ours.items())
 
