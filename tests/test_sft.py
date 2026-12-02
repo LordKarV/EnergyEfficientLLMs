@@ -4,6 +4,7 @@ import importlib.util
 import json
 import math
 import os
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +23,23 @@ from qtrace import sft
 TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj", "in_proj_qkv", "in_proj_z",
            "out_proj"]
 TRAIN = {"targets": TARGETS, "include_gates": False, "lora_r": 4, "lora_alpha": 8}
+QWEN35_4B, LLAMA_CPP = os.environ.get("QTRACE_QWEN35_4B"), os.environ.get("QTRACE_LLAMA_CPP")
+
+
+def save_ckpt(path, seed=0):
+    """tiny_qwen35 saved the way Qwen/Qwen3.5 stores itself: bf16, the F32_RESTORED tensors F32 off the bf16 grid.
+
+    Returns the saved state dict.
+    """
+    from safetensors.torch import load_file, save_file
+
+    tiny_qwen35(seed).to(torch.bfloat16).save_pretrained(path)
+    file = os.path.join(path, "model.safetensors")
+    g = torch.Generator().manual_seed(seed)
+    state = {k: torch.rand(v.shape, generator=g) + 0.5 if k.endswith(sft.F32_RESTORED) else v
+             for k, v in load_file(file).items()}
+    save_file(state, file, metadata={"format": "pt"})
+    return state
 
 
 def make_episode(seed, turn_lens, prompt=12, tool=6, vocab=300):
@@ -251,8 +269,11 @@ def test_save_merged_writes_the_exact_f32_merge_not_the_bf16_one(tmp_path):
     import copy
 
     from safetensors.torch import load_file
+    from transformers import AutoModelForCausalLM
 
-    model = sft.attach(tiny_qwen35().to(torch.bfloat16), TRAIN, 0)  # bf16 base, as trained on the GPU
+    ckpt = save_ckpt(tmp_path / "ckpt")
+    model = AutoModelForCausalLM.from_pretrained(tmp_path / "ckpt", dtype=torch.bfloat16)  # as trained on the GPU
+    model = sft.attach(model, TRAIN, 0)
     plant_update(model, 1e-3)  # a small update: about half of it is below half a bf16 step
     expected, lora = {}, set()
     for name, mod in model.named_modules():
@@ -262,9 +283,12 @@ def test_save_merged_writes_the_exact_f32_merge_not_the_bf16_one(tmp_path):
             expected[key] = mod.base_layer.weight.float() + mod.scaling["default"] * (b @ a)
             lora.add(key)
     expected.update({k: v.float() for k, v in model.get_base_model().state_dict().items() if k not in expected})
+    wide = {k: v for k, v in ckpt.items() if v.dtype == torch.float32}
+    assert len(wide) == 2 * 3 and all(not torch.equal(expected[k], v) for k, v in wide.items())  # rounded by the load
+    expected.update(wide)  # restored from the checkpoint, not the rounded copies
     bf16_merge = copy.deepcopy(model).merge_and_unload().state_dict()
 
-    sft.save_merged(model, tmp_path / "merged")
+    sft.save_merged(model, tmp_path / "merged", str(tmp_path / "ckpt"))
     saved = load_file(tmp_path / "merged" / "model.safetensors")
     assert {v.dtype for v in saved.values()} == {torch.float32}
     assert json.loads((tmp_path / "merged" / "config.json").read_text())["dtype"] == "float32"
@@ -272,6 +296,56 @@ def test_save_merged_writes_the_exact_f32_merge_not_the_bf16_one(tmp_path):
     assert all(torch.equal(saved[k], expected[k]) for k in saved)  # bit-exact in f32
     differ = [k for k in lora if not torch.equal(saved[k], bf16_merge[k].float())]
     assert sorted(differ) == sorted(lora)
+
+
+def test_base_f32_tensors_maps_the_multimodal_names_and_refuses_other_wide_tensors(tmp_path):
+    from safetensors.torch import save_file
+
+    ckpt = save_ckpt(tmp_path / "ckpt")
+    wide = {k: v for k, v in ckpt.items() if v.dtype == torch.float32}
+    # the released checkpoint's layout: text tower under model.language_model., F32 vision and MTP tensors beside it
+    file = tmp_path / "ckpt" / "model.safetensors"
+    multimodal = {k.replace("model.", "model.language_model.", 1): v for k, v in ckpt.items()}
+    extra = {"model.visual.merger.norm.weight": torch.ones(4), "mtp.fc.weight": torch.ones(4, 4)}
+    save_file({**multimodal, **extra}, file, metadata={"format": "pt"})
+    restored = sft.base_f32_tensors(str(tmp_path / "ckpt"))
+    assert set(restored) == set(wide) and all(torch.equal(restored[k], v) for k, v in wide.items())
+
+    save_file({**ckpt, "model.norm.weight": ckpt["model.norm.weight"].float()}, file, metadata={"format": "pt"})
+    with pytest.raises(ValueError, match="must be exactly"):
+        sft.base_f32_tensors(str(tmp_path / "ckpt"))
+
+
+def gguf_tensor_diff(path_a, path_b):
+    """Tensors of two GGUFs matched by name: names, types, shapes and data bytes (not KV metadata or order)."""
+    sys.path.insert(0, os.path.join(LLAMA_CPP, "gguf-py"))
+    from gguf import GGUFReader
+
+    ta, tb = ({t.name: t for t in GGUFReader(p).tensors} for p in (path_a, path_b))
+    both = ta.keys() & tb.keys()
+    mismatched = [n for n in both if ta[n].tensor_type != tb[n].tensor_type or list(ta[n].shape) != list(tb[n].shape)
+                  or ta[n].data.tobytes() != tb[n].data.tobytes()]
+    return {"compared": len(both), "only_in_a": sorted(ta.keys() - tb.keys()),
+            "only_in_b": sorted(tb.keys() - ta.keys()), "mismatched": sorted(mismatched)}
+
+
+@pytest.mark.skipif(not (QWEN35_4B and LLAMA_CPP), reason="needs QTRACE_QWEN35_4B (a Qwen/Qwen3.5-4B folder) and "
+                    "QTRACE_LLAMA_CPP (a llama.cpp checkout); QTRACE_STRAIGHT_GGUF reuses a straight conversion")
+def test_restored_4b_resave_converts_to_the_straight_gguf_tensor_for_tensor(tmp_path):
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    def convert(src, out):
+        subprocess.run([sys.executable, os.path.join(LLAMA_CPP, "convert_hf_to_gguf.py"), src, "--outtype", "bf16",
+                        "--no-mtp", "--outfile", out], check=True)
+        return out
+
+    straight = os.environ.get("QTRACE_STRAIGHT_GGUF") or convert(QWEN35_4B, str(tmp_path / "straight.gguf"))
+    model = AutoModelForCausalLM.from_pretrained(QWEN35_4B, dtype=torch.bfloat16)  # as the trainer loads it
+    sft.save_merged(sft.attach(model, TRAIN, 0), tmp_path / "merged", QWEN35_4B)  # LoRA B is zero: merged W = W
+    AutoTokenizer.from_pretrained(QWEN35_4B).save_pretrained(tmp_path / "merged")
+    diff = gguf_tensor_diff(convert(str(tmp_path / "merged"), str(tmp_path / "resaved.gguf")), straight)
+    print(json.dumps(diff))
+    assert diff == {"compared": 378, "only_in_a": [], "only_in_b": [], "mismatched": []}
 
 
 def load_script():
@@ -287,7 +361,7 @@ def write_setup(tmp_path):
     from transformers import PreTrainedTokenizerFast
 
     ckpt = tmp_path / "ckpt"
-    tiny_qwen35().save_pretrained(ckpt)
+    save_ckpt(ckpt)
     tok = Tokenizer(models.WordLevel({"<unk>": 0, "a": 1}, unk_token="<unk>"))
     PreTrainedTokenizerFast(tokenizer_object=tok, unk_token="<unk>").save_pretrained(ckpt)
     write_arm(tmp_path, "fewest_turns", 0, [[6, 9], [12], [5, 5, 5], [20]])

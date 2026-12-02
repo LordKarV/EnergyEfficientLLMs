@@ -109,6 +109,7 @@ def main(argv=None):
 
     device = args.device or pick_device()
     dtype = torch.float32 if device == "cpu" else torch.bfloat16
+    sft.base_f32_tensors(model_path)  # the save_merged check, run before the GPU hours instead of after them
     none_w = idle_reading()  # before the model is loaded: nothing resident, the whole_run baseline
     # Whole-run window, closed after the save. Not a with-block: it would re-indent the whole run; on an exception
     # no train_meta.json is written, so an unclosed meter loses nothing.
@@ -141,7 +142,7 @@ def main(argv=None):
     update_size = lora_update_size(model)
     # Fold W <- W + BA in f32 and save the plain model: quantization (GGUF) must see the deployed weights.
     merged_dir = os.path.join(run_dir, "merged")
-    sft.save_merged(model, merged_dir)
+    sft.save_merged(model, merged_dir, model_path)
     tokenizer.save_pretrained(merged_dir)
     run_meter.__exit__(None, None, None)
     on_gpu = device != "cpu"
