@@ -5,7 +5,8 @@ readings with timestamps always, and turns them into joules only when the run is
 
 Backends, chosen by name:
 - "nvml": the NVIDIA board counter, read with qtrace.energy's EnergyMeter (the reader the GSM8K pipeline uses).
-- "mac": Apple Silicon GPU joules from qtrace.energy_mac (a separate PR), imported only when asked for.
+- "mac": Apple Silicon GPU-block joules from the CLPC counters of qtrace.energy_mac (a separate PR), imported only
+  when asked for.
 - "none": no counter; every energy field is null.
 """
 
@@ -42,22 +43,35 @@ class NvmlCounter:
 
 
 class MacCounter:
-    """GPU-block joules since start() from qtrace.energy_mac.MacEnergyMeter (model-based CLPC counters)."""
+    """GPU-block joules since start() from the AppleCLPC counters that qtrace.energy_mac reads (model-based).
+
+    Each read takes one tick sample and adds its delta to a running sum, as qtrace.energy_mac.logger does: about
+    1 ms and constant memory. MacEnergyMeter.read() re-sums every sample since start and keeps them all, which
+    grows without bound over a multi-hour run read several times per turn. The CLPC counters are int64 totals,
+    so a long interval between reads (a long generation) loses nothing.
+    """
 
     def __init__(self, component="gpu"):
         self.component = component
-        self._meter = None
         self._lock = threading.Lock()  # workers read from several threads
 
     def start(self):
-        from qtrace.energy_mac import MacEnergyMeter
+        from qtrace.energy_mac import _native, meter
 
-        self._meter = MacEnergyMeter()
-        self._meter.start()
+        self._meter, self._src = meter, _native.sources()
+        self._prev, _ = self._src.tick_sample()
+        self._joules = 0.0
 
     def read_joules(self):
         with self._lock:
-            return self._meter.read()["joules"][self.component]
+            cur, _ = self._src.tick_sample()
+            joules, bad = self._meter.interval_joules(self._prev, cur)
+            lost = [n for n in bad if self._meter.component_of(n) == self.component]
+            if lost:  # the interval's energy is unknown: a silent skip would undercount every later window
+                raise RuntimeError(f"energy counter invalid or went backwards: {lost}")
+            self._joules += self._meter.by_component(joules).get(self.component, 0.0)
+            self._prev = cur
+            return self._joules
 
 
 BACKENDS = {"nvml": NvmlCounter, "mac": MacCounter}

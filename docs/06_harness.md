@@ -29,7 +29,9 @@ python scripts/p0_run_attempts.py --run-id pilot20_llama --task-list data/task_l
     --attempts 1 --slots 16 --energy nvml
 ```
 
-Rerun the same command to resume. Tests use a scripted server and a fake container:
+Rerun the same command to resume; a last line cut short by a SIGKILL or power loss is moved to
+`<run_id>.jsonl.partial` first, and that attempt is rerun. `--run-id` takes letters, digits, `_` and `-` only,
+since the readers take the run id back from the file name. Tests use a scripted server and a fake container:
 `QTRACE_QWEN35_4B=DIR [QTRACE_INTEGRATION_TREE=DIR] python -m pytest -q tests/test_r2e_harness.py`.
 
 ## Output

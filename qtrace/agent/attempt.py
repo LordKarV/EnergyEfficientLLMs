@@ -63,6 +63,8 @@ def run_attempt(*, task, profile, index, try_index, run, tpl, complete, runtime,
         run_episode(ep, tpl, complete, runtime, slot=slot, seed=seed, t0=t0, wall_cap_s=wall_cap_s, counter=counter,
                     attributable=attributable, log=log)
         cpu = runtime.cpu_seconds()
+        if cpu is None:  # the readers need a real number on every kept record; 0.0 would bias the CPU term
+            raise RuntimeError("container CPU seconds unreadable (no usage_usec in cpu.stat)")
         diff, diff_error = runtime.finalize()
     except InfraFault as e:
         error, retry = str(e), True

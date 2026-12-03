@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -94,6 +95,23 @@ class JsonlLog:
             f.write(json.dumps(rec, allow_nan=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
+
+
+def drop_partial_tail(path):
+    """Move an unfinished last line (a write cut short by SIGKILL or power loss) to <path>.partial.
+
+    Left in place, it would stop done_keys and every reader, and the next append would glue a whole record onto
+    it. The attempt it belonged to has no finished record, so resuming reruns it.
+    """
+    if not path.exists():
+        return
+    data = path.read_bytes()
+    keep = data.rfind(b"\n") + 1
+    if keep < len(data):
+        with open(f"{path}.partial", "ab") as f:
+            f.write(data[keep:] + b"\n")
+        with open(path, "r+b") as f:
+            f.truncate(keep)
 
 
 def done_keys(path):
@@ -186,7 +204,9 @@ def parse_args(argv=None):
     ap.add_argument("--energy", default="none", choices=["none", *BACKENDS])
     ap.add_argument("--idle-w", type=float, default=None, help="idle watts reference, written to energy.idle_w_ref")
     args = ap.parse_args(argv)
-    args.gguf = dict(g.split("=", 1) for g in args.gguf)
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", args.run_id):  # readers take run_id back from the file stem
+        ap.error(f"--run-id {args.run_id!r}: use letters, digits, '_' and '-' only")
+    args.gguf =dict(g.split("=", 1) for g in args.gguf)
     args.profiles = args.profiles.split(",")
     unknown = [p for p in args.profiles if p not in PROFILES]
     if unknown:
@@ -222,6 +242,7 @@ def main(argv=None):
            "container": {"cpus": args.cpus, "memory": args.memory}, "prompt": PROMPT_SOURCE,
            "energy_backend": args.energy, "out_dir": str(out), "idle_w_ref": args.idle_w}
     path = out / f"{args.run_id}.jsonl"
+    drop_partial_tail(path)
     records = JsonlLog(path)
     for profile in args.profiles:
         done = done_keys(path)

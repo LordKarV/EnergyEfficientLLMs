@@ -412,3 +412,79 @@ def test_runner_resumes_only_finished_attempts(tmp_path):
     with pytest.raises(SystemExit):
         runner.parse_args(["--run-id", "r", "--task-list", "l", "--tasks-file", "t", "--llama-server", "s",
                            "--tokenizer", "m", "--profiles", "Q5_K"])
+
+
+# -- review fixes ---------------------------------------------------------------------------------------------
+
+
+class NoCpuRuntime(FakeRuntime):
+    def cpu_seconds(self):
+        return None  # e.g. a cgroup v1 host, where cpu.stat has no usage_usec
+
+
+@needs_tok
+def test_unreadable_container_cpu_is_an_error_not_zero(tpl, tmp_path):
+    rec, retry = attempt(tpl, tmp_path, [bash("ls"), "</think>\n\n" + SUBMIT], runtime=NoCpuRuntime())
+    assert rec["end_reason"] == "error" and "container CPU" in rec["error"] and not retry
+
+
+def load_runner():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("p0_run_attempts", HERE.parent / "scripts" / "p0_run_attempts.py")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    return runner
+
+
+@pytest.mark.parametrize("run_id", ["pilot20.v2", "a/b", "", "x y"])
+def test_run_id_must_survive_the_file_stem_rule(run_id):
+    """p1_select.read_attempts takes run_id from the file name with splitext, so a '.' or '/' would not match."""
+    with pytest.raises(SystemExit):
+        load_runner().parse_args(["--run-id", run_id, "--task-list", "l", "--tasks-file", "t", "--llama-server", "s",
+                                  "--tokenizer", "m", "--profiles", "BF16", "--gguf", "BF16=x"])
+
+
+def test_partial_last_record_is_set_aside_before_resuming(tmp_path):
+    runner = load_runner()
+    path = tmp_path / "r.jsonl"
+    whole = json.dumps({"task_id": "t", "profile": "BF16", "attempt": 0, "end_reason": "submitted"}) + "\n"
+    path.write_text(whole + '{"task_id": "t", "profile": "BF16", "attempt": 1, "end_rea')
+    runner.drop_partial_tail(path)
+    assert path.read_text() == whole and runner.done_keys(path) == {("t", "BF16", 0)}
+    assert (tmp_path / "r.jsonl.partial").read_text().startswith('{"task_id": "t", "profile": "BF16", "attempt": 1')
+    runner.drop_partial_tail(path)  # a whole file is left alone
+    assert path.read_text() == whole
+
+
+def test_mac_counter_is_cumulative_with_constant_cost(monkeypatch):
+    """The mac backend sums CLPC deltas itself: one tick sample per read, nothing kept per sample."""
+    import types
+
+    from qtrace.agent.energy_counter import MacCounter
+
+    ticks = iter([{"GPU Energy": (0, "nJ")}, {"GPU Energy": (2_000_000_000, "nJ")},
+                  {"GPU Energy": (5_000_000_000, "nJ")}, {"GPU Energy": (-(2**63), "nJ")}])
+
+    class Src:
+        def tick_sample(self):
+            return next(ticks), None
+
+    def interval_joules(prev, cur):
+        out, bad = {}, []
+        for k, (v, _) in cur.items():
+            (bad.append(k) if v < 0 or prev[k][0] < 0 else out.__setitem__(k, (v - prev[k][0]) * 1e-9))
+        return out, bad
+
+    native = types.SimpleNamespace(sources=Src)
+    meter = types.SimpleNamespace(interval_joules=interval_joules,
+                                  by_component=lambda j: {"gpu": j["GPU Energy"]} if "GPU Energy" in j else {},
+                                  component_of=lambda n: "gpu" if n == "GPU Energy" else None)
+    monkeypatch.setitem(sys.modules, "qtrace.energy_mac", types.SimpleNamespace(_native=native, meter=meter))
+    monkeypatch.setitem(sys.modules, "qtrace.energy_mac._native", native)
+    monkeypatch.setitem(sys.modules, "qtrace.energy_mac.meter", meter)
+    c = MacCounter()
+    c.start()
+    assert c.read_joules() == pytest.approx(2.0) and c.read_joules() == pytest.approx(5.0)
+    with pytest.raises(RuntimeError, match="GPU Energy"):  # an invalid gpu reading is loud, never skipped
+        c.read_joules()
