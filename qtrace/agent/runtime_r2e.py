@@ -185,11 +185,12 @@ class R2ERuntime:
         if not submitted:
             return Grading(False, 0, 0, 0, 0, test_files_touched=bool(touched_test_files(diff)),
                            grading_error="not_submitted")
+        # Before the lock: the runner's baseline loader takes the same (non-reentrant) lock to build its cache.
+        baseline = self.baseline()
         with self.grade_lock:  # gradings run one at a time
             for tries in (0, 1):
                 try:
-                    return grade_fresh(self.task["docker_image"], diff, self.task["expected_output_json"],
-                                       self.baseline())
+                    return grade_fresh(self.task["docker_image"], diff, self.task["expected_output_json"], baseline)
                 except Exception as e:
                     if tries:
                         raise InfraFault(f"grading failed twice: {type(e).__name__}: {e}") from e

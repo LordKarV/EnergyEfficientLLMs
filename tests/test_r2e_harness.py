@@ -488,3 +488,23 @@ def test_mac_counter_is_cumulative_with_constant_cost(monkeypatch):
     assert c.read_joules() == pytest.approx(2.0) and c.read_joules() == pytest.approx(5.0)
     with pytest.raises(RuntimeError, match="GPU Energy"):  # an invalid gpu reading is loud, never skipped
         c.read_joules()
+
+
+def test_grading_a_submitted_attempt_does_not_deadlock_on_the_baseline(tmp_path, monkeypatch):
+    """The runner builds the baseline loader with the grading lock; verify() must not hold it while loading."""
+    import threading
+
+    from qtrace.agent import r2e_grade, runtime_r2e
+
+    runner = load_runner()
+    monkeypatch.setattr(r2e_grade, "baseline_statuses", lambda image: {"t::a": "PASSED"})
+    monkeypatch.setattr(runtime_r2e, "grade_fresh", lambda image, diff, expected, baseline: Grading(True, 1, 1, 0, 0))
+    lock = threading.Lock()
+    task = {**TASK, "expected_output_json": "{}"}
+    rt = runtime_r2e.R2ERuntime(task, "n", 1.0, "1g", lock, runner.baseline_loader(task, tmp_path, lock))
+    got = []
+    t = threading.Thread(target=lambda: got.append(rt.verify(b"diff", None, submitted=True)), daemon=True)
+    t.start()
+    t.join(5)
+    assert not t.is_alive(), "verify() deadlocked on the grading lock"
+    assert got[0].resolved and (tmp_path / "namanjain12_pandas_final_aaaa.json").exists()
