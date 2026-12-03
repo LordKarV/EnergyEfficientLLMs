@@ -167,6 +167,10 @@ class MacEnergyMeter:
     are shifted back by that much and stop() blocks that long to let PSTR catch
     up with the end of the window. The raw Energy Model channels are read only
     at start, read() and stop() (~15 ms CPU each).
+
+    Every sample is kept and each read() re-sums all of them, so the cost of a
+    read grows with the time since start(). It suits windows of minutes; for
+    hours, use logger.py or a running sum of tick_sample() deltas.
     """
 
     def __init__(self, interval: float = 0.5, sampler: bool = True, system_lag_s: float = SYSTEM_LAG_S):

@@ -6,6 +6,12 @@ epochs is the difference of the cumulative values; system energy integrates pstr
 it back by meter.SYSTEM_LAG_S. Unlike MacEnergyMeter, nothing is kept in memory, so it can run for
 days next to the agent runner.
 
+System sleep (for example lid closed on battery, which caffeinate does not prevent) pauses the logger along with
+everything else, so the log has a gap of the sleep's length. The CLPC counters are int64 totals that keep
+counting through sleep, so the cumulative joules across a gap are still right (a few J for 15 minutes asleep on
+the M5 Pro); idle subtraction over such a window should use the awake seconds only. pstr_w reads 0.0 on the first
+sample after a wake.
+
 Usage: python -m qtrace.energy_mac.logger OUT.jsonl [--interval 0.5]
 """
 
