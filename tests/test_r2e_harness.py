@@ -508,3 +508,66 @@ def test_grading_a_submitted_attempt_does_not_deadlock_on_the_baseline(tmp_path,
     t.join(5)
     assert not t.is_alive(), "verify() deadlocked on the grading lock"
     assert got[0].resolved and (tmp_path / "namanjain12_pandas_final_aaaa.json").exists()
+
+
+FAKE_SERVER = '''
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+a = sys.argv[1:]
+opt = {a[i]: a[i + 1] for i in range(len(a) - 1) if a[i].startswith("-") and not a[i + 1].startswith("-")}
+slots = int(opt["-np"])
+props = {"model_path": opt["-m"], "total_slots": slots, "default_generation_settings": {"n_ctx": int(opt["-c"]) // slots}}
+ids = json.loads(os.environ["FAKE_REPLY_IDS"])
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *x):
+        pass
+    def reply(self, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+    def do_GET(self):
+        self.reply({"status": "ok"} if self.path == "/health" else props)
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.reply({"tokens": ids, "stop_type": "eos", "generation_settings": {k: v for k, v in body.items() if k != "prompt"},
+                    "timings": {"predicted_n": len(ids), "prompt_n": len(body["prompt"]), "cache_n": 0,
+                                "prompt_ms": 1.0, "predicted_ms": 1.0}})
+
+ThreadingHTTPServer((opt["--host"], int(opt["--port"])), H).serve_forever()
+'''
+
+
+@needs_tok
+def test_runner_end_to_end_with_a_fake_server(tpl, tmp_path, monkeypatch):
+    """main(): server start and /props check, workers, records, episodes, resume. Docker is faked, no model runs."""
+    import socket
+
+    runner = load_runner()
+    server = tmp_path / "llama-server"
+    server.write_text(f"#!{sys.executable}\n" + FAKE_SERVER)
+    server.chmod(0o755)
+    with socket.socket() as s:  # a free port, never the M0 runner's
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    monkeypatch.setenv("FAKE_REPLY_IDS", json.dumps(tpl.encode("</think>\n\n" + SUBMIT) + [tpl.im_end]))
+    monkeypatch.setattr(runner, "R2ERuntime", lambda *a: FakeRuntime())
+    monkeypatch.setattr(runner.signal, "signal", lambda *a: None)
+    tasks = [{**TASK, "docker_image": f"namanjain12/pandas_final:{c * 40}"} for c in "ab"]
+    (tmp_path / "tasks.jsonl").write_text("".join(json.dumps(t) + "\n" for t in tasks))
+    (tmp_path / "list.json").write_text(json.dumps({"name": "pilot20", "ids": [t["docker_image"] for t in tasks]}))
+    gguf = tmp_path / "m.gguf"
+    gguf.write_bytes(b"GGUF")
+    argv = ["--run-id", "e2e", "--task-list", str(tmp_path / "list.json"), "--tasks-file", str(tmp_path / "tasks.jsonl"),
+            "--profiles", "BF16", "--gguf", f"BF16={gguf}", "--llama-server", str(server), "--tokenizer", MODEL,
+            "--attempts", "2", "--slots", "2", "--port", str(port), "--out", str(tmp_path / "out")]
+    runner.main(argv)
+    path = tmp_path / "out" / "e2e.jsonl"
+    recs = [json.loads(x) for x in path.read_text().splitlines()]
+    assert len(recs) == 4 and {r["end_reason"] for r in recs} == {"submitted"} and all(r["resolved"] for r in recs)
+    assert {r["concurrency"] for r in recs} == {2} and {r["list"] for r in recs} == {"pilot20"}
+    assert all((tmp_path / "out" / r["episode_path"]).exists() for r in recs)
+    runner.main(argv)  # resume: nothing left to run
+    assert len(path.read_text().splitlines()) == 4
