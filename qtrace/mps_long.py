@@ -1,4 +1,4 @@
-"""Long-context LoRA training of Qwen3.5 on Apple MPS (16K-48K tokens): opt-in patches, same math.
+"""Long-context LoRA training of Qwen3.5 on Apple MPS (16K-40K tokens at 48 GB): opt-in patches, same math.
 
 scripts/p1_train_lora.py calls install() only when the device is MPS; CUDA and CPU runs never import the patches.
 Each one changes memory layout or summation order, not the computation:
@@ -17,7 +17,9 @@ Each one changes memory layout or summation order, not the computation:
   same); its [T, 9216] activations were what ran out of memory at 32K once the DeltaNet op was fixed.
 - Allocator: PYTORCH_MPS_HIGH_WATERMARK_RATIO 0.95 and PYTORCH_MPS_LOW_WATERMARK_RATIO 0.7, unless already set,
   so an over-budget step fails with an out-of-memory error instead of swapping the machine. They are read when
-  the MPS allocator starts, so install() must run before the first MPS tensor.
+  the MPS allocator starts, so install() must run before the first MPS tensor. Measured on a 48 GB M5 Pro:
+  32K fits at 0.95; 40K needs PYTORCH_MPS_HIGH_WATERMARK_RATIO=1.0 set by the caller (739 s per step, peak
+  37.4 GiB); 48K is out of memory at 1.0.
 
 The DeltaNet patch edits transformers' function source at install time (written against transformers 5.23) and
 raises if any edited line has changed.
