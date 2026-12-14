@@ -20,7 +20,7 @@ idle readings (qtrace.energy.measure_idle_watts over window_s, each after settle
 side): none_w before the model is loaded, subtracted from whole_run, and loaded_w with the model and adapter on the
 GPU before step 1, subtracted from train_loop (owner review on #15). Without a CUDA device NVML is not read: the
 joules and both readings are null and null_reason says why.
-On MPS, qtrace.mps_long's long-context patches are installed before the model loads (16K-40K token episodes at 48 GB;
+On MPS, qtrace.mps_long's long-context patches are installed before the model loads (16K-32K token episodes at 48 GB;
 the settings are in train_meta.json's kernels.mps_long). CUDA and CPU runs are unchanged.
 """
 
